@@ -1714,18 +1714,38 @@ def analyze_track(out_dir: Path) -> dict:
     return result
 
 
+# Keyed by out_dir, holding (mtime at last read, parsed contents) — server.py
+# calls read_analysis/ensure_analysis from most request handlers (stem info,
+# trackinfo, song structure, chord/key lookups, ...), so re-reading and
+# re-parsing the same JSON file from disk on every one of those adds up. A
+# stat() to compare mtimes is far cheaper than the read+parse it lets us skip,
+# and still picks up a change made outside this cache (e.g. a re-separation
+# in another process) on the next call.
+_analysis_cache: dict[Path, tuple[float, dict]] = {}
+
+
 def read_analysis(out_dir: Path) -> dict:
     meta_file = out_dir / ANALYSIS_FILE
-    if not meta_file.exists():
-        return {}
     try:
-        return json.loads(meta_file.read_text())
+        mtime = meta_file.stat().st_mtime
+    except OSError:
+        _analysis_cache.pop(out_dir, None)
+        return {}
+    cached = _analysis_cache.get(out_dir)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    try:
+        analysis = json.loads(meta_file.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
+    _analysis_cache[out_dir] = (mtime, analysis)
+    return analysis
 
 
 def write_analysis(out_dir: Path, analysis: dict) -> None:
-    (out_dir / ANALYSIS_FILE).write_text(json.dumps(analysis))
+    meta_file = out_dir / ANALYSIS_FILE
+    meta_file.write_text(json.dumps(analysis))
+    _analysis_cache[out_dir] = (meta_file.stat().st_mtime, analysis)
 
 
 def ensure_analysis(out_dir: Path) -> dict:

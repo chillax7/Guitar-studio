@@ -317,7 +317,7 @@ async function _buildPAGraph() {
   PA.inputDcBlock.Q.value = 0.707;
 
   PA.inputTrim = Audio.ctx.createGain();
-  PA.inputTrim.gain.value = paDbToGain(paLoadInputTrimDb());
+  PA.inputTrim.gain.value = dbToLin(paLoadInputTrimDb());
   PA.inputDcBlock.connect(PA.inputTrim);
   PA.inputTrim.connect(PA.gateNode);
 
@@ -822,10 +822,6 @@ const PA_INPUT_TRIM_KEY = "gs_pa_input_trim_db";
 const PA_INPUT_TRIM_MIN_DB = -30;
 const PA_INPUT_TRIM_MAX_DB = 12;
 
-function paDbToGain(db) {
-  return Math.pow(10, db / 20);
-}
-
 function paLoadInputTrimDb() {
   const raw = parseFloat(localStorage.getItem(PA_INPUT_TRIM_KEY));
   if (!Number.isFinite(raw)) return 0;
@@ -838,7 +834,7 @@ function paLoadInputTrimDb() {
 function paSetInputTrimDb(db, ramp = true) {
   localStorage.setItem(PA_INPUT_TRIM_KEY, String(db));
   if (!PA.inputTrim) return;
-  const target = paDbToGain(db);
+  const target = dbToLin(db);
   if (ramp && Audio.ctx) {
     PA.inputTrim.gain.setTargetAtTime(target, Audio.ctx.currentTime, 0.01);
   } else {

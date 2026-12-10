@@ -417,6 +417,22 @@ def svc_track_delete(track: str) -> dict:
     return {"ok": True}
 
 
+# _scan_model_dir's own rglob()+stat() cost is exactly what made a 4600-file
+# collection worth documenting below — and Tone Lab re-triggers both scans
+# (NAM and IR) every time it's opened, not just once per session like the
+# MIDI-device enumeration a few lines over in playalong.js. Cache by root,
+# short TTL so a file dropped in externally (no in-app "registration step",
+# per svc_nam_models' docstring) still shows up on the next refresh without
+# needing a server restart; uploads through the app invalidate immediately
+# instead of waiting out the TTL.
+_MODEL_SCAN_TTL_SEC = 20
+_model_scan_cache: dict[Path, tuple[float, list[dict]]] = {}
+
+
+def _invalidate_model_scan_cache(root: Path) -> None:
+    _model_scan_cache.pop(root, None)
+
+
 def _scan_model_dir(root: Path, suffixes: tuple[str, ...]) -> list[dict]:
     """Recursively list matching files under root, for libraries organized
     into pack subfolders (a real user's NAM/IR collection ran to 4600+ files
@@ -425,6 +441,11 @@ def _scan_model_dir(root: Path, suffixes: tuple[str, ...]) -> list[dict]:
     used both as the picker's grouping key and as the id passed back to
     resolve_nam_file/resolve_ir_file. Suffix match is case-insensitive
     (real packs mix .wav and .WAV)."""
+    cached = _model_scan_cache.get(root)
+    now = time.time()
+    if cached and now - cached[0] < _MODEL_SCAN_TTL_SEC:
+        return cached[1]
+
     suffixes_lower = tuple(s.lower() for s in suffixes)
     out = []
     for path in root.rglob("*"):
@@ -438,6 +459,7 @@ def _scan_model_dir(root: Path, suffixes: tuple[str, ...]) -> list[dict]:
             "size": path.stat().st_size,
         })
     out.sort(key=lambda m: (m["folder"], m["name"]))
+    _model_scan_cache[root] = (now, out)
     return out
 
 
@@ -533,12 +555,15 @@ def _upload_model_asset(root: Path, rel_path: str, data: bytes, suffixes: tuple[
     if not data:
         raise ApiError(400, "Empty upload")
     if rel_path.lower().endswith(".zip"):
-        return _extract_model_zip(root, data, suffixes, kind)
+        result = _extract_model_zip(root, data, suffixes, kind)
+        _invalidate_model_scan_cache(root)
+        return result
     if Path(rel_path).suffix.lower() not in tuple(s.lower() for s in suffixes):
         raise ApiError(400, f"'{rel_path}' isn't a {kind} file ({'/'.join(suffixes)} or .zip)")
     dest = _model_upload_dest(root, rel_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
+    _invalidate_model_scan_cache(root)
     return {"ok": True, "written": 1, "skipped": 0, "filename": str(dest.relative_to(root))}
 
 
@@ -3450,11 +3475,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # Generous enough for a full multitrack stem zip or NAM/IR upload, tight
+    # enough to bound how much memory a single request body can claim before
+    # _read_body() reads it all into one bytes object.
+    MAX_BODY_SIZE = 2 * 1024 ** 3  # 2 GiB
+
     def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length", 0))
+        if length > self.MAX_BODY_SIZE:
+            raise ApiError(413, "Request body too large")
         return self.rfile.read(length) if length else b""
 
     def _read_json_body(self) -> dict:
+        content_type = self.headers.get("Content-Type", "")
+        if content_type and not content_type.split(";")[0].strip() == "application/json":
+            # Browsers only skip the CORS preflight for a fixed list of
+            # "simple" Content-Types (text/plain, form-urlencoded,
+            # multipart/form-data) — none of them is application/json. A
+            # cross-origin page can still put a JSON-shaped body on the wire
+            # under one of those simple types to dodge that preflight, so
+            # _check_origin() alone isn't enough; requiring the exact
+            # Content-Type our own frontend already sends (see Api.post in
+            # app.js) closes that gap without affecting legitimate callers.
+            raise ApiError(415, "Expected Content-Type: application/json")
         body = self._read_body()
         if not body:
             return {}
@@ -3462,6 +3505,22 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(body)
         except json.JSONDecodeError:
             raise ApiError(400, "Invalid JSON body")
+
+    def _check_origin(self) -> None:
+        # Loopback, unauthenticated server (see module docstring): the only
+        # thing standing between a malicious web page and this API is that a
+        # browser sending a request on the page's behalf identifies where it
+        # came from. Reject cross-origin POSTs at this single choke point
+        # rather than patching each route — a request with neither header is
+        # let through (same-origin fetches from our own frontend always send
+        # Origin; this also covers the CLI/API usage documented in CLI.md).
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin") or self.headers.get("Referer")
+        if not host or not origin:
+            return
+        origin_host = urlparse(origin).netloc
+        if origin_host and origin_host != host:
+            raise ApiError(403, "Cross-origin request rejected")
 
     def _query(self):
         parsed = urlparse(self.path)
@@ -3678,6 +3737,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, _ = self._query()
         try:
+            self._check_origin()
+
             if path == "/api/import":
                 _, query = self._query()
                 filename = query.get("filename", "")

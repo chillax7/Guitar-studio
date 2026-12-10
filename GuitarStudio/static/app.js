@@ -1578,7 +1578,12 @@ function flushPracticeLog() {
   }
   const track = practiceLogAccumTrack;
   const seconds = practiceLogPendingSeconds;
-  const continuous = practiceLogLastFlushedTrack === null || practiceLogLastFlushedTrack === track;
+  // practiceLogLastFlushedTrack resets to null on every fresh page load, so
+  // treating null as "continuous" would tell the server this flush picks up
+  // where a PRIOR PAGE LOAD's session left off — stitching onto a stale row
+  // from hours ago under the lenient 4h gap instead of starting a new one.
+  // Only an actual same-track flush within THIS page's lifetime is continuous.
+  const continuous = practiceLogLastFlushedTrack === track;
   practiceLogPendingSeconds = 0;
   practiceLogAccumTrack = null;
   Api.post("/api/practice_log", { track, seconds, continuous }).then((r) => {
@@ -4381,7 +4386,26 @@ function wireAutoShutdownSession() {
   fetch("/api/session/open", { method: "POST", keepalive: true }).catch(() => {});
   window.addEventListener("pagehide", () => {
     navigator.sendBeacon("/api/session/close");
+    flushPracticeLogOnExit();
   });
+}
+
+// flushPracticeLog() posts via fetch(), which an unloading page can cancel
+// mid-flight — fine for a periodic tick (the next one just picks it up), not
+// fine for the last few seconds of a session with nothing left to pick it
+// up. sendBeacon is built to survive exactly this (same guarantee is why
+// session/close above uses it too), so give it the same payload flushPracticeLog
+// would send and clear the pending accumulator ourselves, without waiting on
+// a response there'll be no page left to handle.
+function flushPracticeLogOnExit() {
+  if (practiceLogPendingSeconds <= 0 || !practiceLogAccumTrack) return;
+  const track = practiceLogAccumTrack;
+  const seconds = practiceLogPendingSeconds;
+  const continuous = practiceLogLastFlushedTrack === track;
+  practiceLogPendingSeconds = 0;
+  practiceLogAccumTrack = null;
+  const blob = new Blob([JSON.stringify({ track, seconds, continuous })], { type: "application/json" });
+  navigator.sendBeacon("/api/practice_log", blob);
 }
 
 async function init() {
