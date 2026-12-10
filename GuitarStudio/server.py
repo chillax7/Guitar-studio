@@ -3709,23 +3709,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_static(path)
         except ApiError as exc:
             self._send_json(exc.status, {"error": exc.message})
-        except SystemExit as exc:
-            # Symmetry with do_POST, which has caught this since the chunked
-            # -upload work. SystemExit derives from BaseException, NOT
-            # Exception, so the catch-all below does not see it: an engine
-            # helper calling sys.exit() mid-request would return NO RESPONSE
-            # AT ALL (verified — the connection just closes), which reads in
-            # the UI as an unexplained network failure rather than the real
-            # reason. That is exactly the undiagnosable-from-the-UI failure
-            # the catch-all below was written to eliminate.
-            #
-            # No GET route reaches a sys.exit()-capable engine function today
-            # (the three that can — run_demucs_backend,
-            # run_audio_separator_backend, write_audio — are all behind POST).
-            # This is closing the trap, not fixing a live bug: without it the
-            # first GET route to touch one of those helpers regresses to a
-            # silent dead connection with nothing pointing at the cause.
-            self._send_json(500, {"error": str(exc.code) if exc.code else "Engine error"})
+        except engine.EngineError as exc:
+            # run_demucs_backend/run_audio_separator_backend/write_audio raise
+            # this on a hard failure instead of calling sys.exit() — it's a
+            # normal Exception, so (unlike the SystemExit this replaced) the
+            # catch-all below would already see it, but matching it here
+            # keeps the clean one-line message instead of the catch-all's
+            # "Internal server error: EngineError: ..." framing.
+            self._send_json(500, {"error": str(exc)})
         except Exception as exc:
             traceback.print_exc()
             # Name the actual failure — the server's own terminal isn't
@@ -4069,12 +4060,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(404, {"error": f"Unknown route: {path}"})
         except ApiError as exc:
             self._send_json(exc.status, {"error": exc.message})
-        except SystemExit as exc:
-            # backing_track's lower-level helpers still call sys.exit() on a
-            # handful of hard failures (e.g. Demucs subprocess failure) —
-            # this is the one place that must catch it, so it never
-            # propagates past the request and kills the whole server.
-            self._send_json(500, {"error": str(exc.code) if exc.code else "Engine error"})
+        except engine.EngineError as exc:
+            # backing_track's lower-level helpers raise this on a handful of
+            # hard failures (e.g. Demucs subprocess failure, missing ffmpeg)
+            # instead of calling sys.exit() — see the matching catch in
+            # do_GET for why a dedicated clause instead of just letting the
+            # catch-all below handle it.
+            self._send_json(500, {"error": str(exc)})
         except Exception as exc:
             traceback.print_exc()
             # Name the actual failure — the server's own terminal isn't

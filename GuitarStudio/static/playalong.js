@@ -1160,7 +1160,18 @@ async function paRefreshDevices() {
     sel.value = savedId;
     return;
   }
-  const nonBuiltIn = inputs.find((d) => d.label && !/built-in|macbook/i.test(d.label));
+  // The MediaDevices API deliberately exposes no device "type" (privacy —
+  // it would fingerprint hardware), only a label string once permission is
+  // granted, so there's no structural signal to prefer here: this is
+  // necessarily a label-text guess. /built-in|macbook/ only covered macOS's
+  // own phrasing; broadened to the other built-in-mic label patterns each
+  // major OS/driver stack actually uses, so the "prefer the external
+  // interface" guess doesn't silently fall through to the OS default on
+  // Windows/Linux the way it did before. Still a guess — a label this
+  // doesn't recognize, on hardware we have no way to test here, still falls
+  // through to the OS default, same as before this change.
+  const nonBuiltIn = inputs.find((d) => d.label &&
+    !/built-in|macbook|internal\s*mic|internal\s*audio|microphone\s*array|realtek|hda\s*intel/i.test(d.label));
   if (nonBuiltIn) sel.value = nonBuiltIn.deviceId;
 }
 

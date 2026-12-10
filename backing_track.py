@@ -410,6 +410,18 @@ def _scan_for_percent(buf: bytes | str, progress_cb) -> None:
         progress_cb(min(99, int(matches[-1])))
 
 
+class EngineError(Exception):
+    """Raised by engine helpers (run_demucs_backend, run_audio_separator_backend,
+    write_audio) on a hard failure they can't recover from. These are called
+    from BOTH the CLI commands below (main() converts this back into the
+    sys.exit(message) UX a CLI failure should have) and server.py's svc_*
+    functions — raising a normal Exception (unlike sys.exit's SystemExit,
+    which derives from BaseException) lets the server's ordinary error
+    handling see and report it like any other engine failure, instead of
+    needing a dedicated SystemExit catch at every call site that could reach
+    one of these functions."""
+
+
 def run_demucs_backend(input_path: Path, model: str, out_dir: Path, progress_cb=None) -> None:
     if model not in MODEL_STEMS:
         print(f"Warning: '{model}' isn't a model this script recognizes — "
@@ -436,7 +448,7 @@ def run_demucs_backend(input_path: Path, model: str, out_dir: Path, progress_cb=
         _scan_for_percent(chunk, progress_cb)
     returncode = process.wait()
     if returncode != 0:
-        sys.exit("Demucs separation failed. See output above for details.")
+        raise EngineError("Demucs separation failed. See output above for details.")
 
     # Demucs always writes to <out root>/<model>/<track filename stem>/*.wav —
     # it has no notion of our content-hash cache key (XC-03), so move its
@@ -492,7 +504,7 @@ def run_audio_separator_backend(input_path: Path, model: str, out_dir: Path, pro
     # actually on PATH for this process too before it gets a chance to look.
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
-        sys.exit("ffmpeg not found. Is it installed? (brew install ffmpeg)")
+        raise EngineError("ffmpeg not found. Is it installed? (brew install ffmpeg)")
     ffmpeg_dir = str(Path(ffmpeg).parent)
     path_entries = os.environ.get("PATH", "").split(os.pathsep)
     if ffmpeg_dir not in path_entries:
@@ -520,8 +532,8 @@ def run_audio_separator_backend(input_path: Path, model: str, out_dir: Path, pro
     for stem in model_info["stems"]:
         match = next((p for p in produced if f"({stem})" in p.name.lower()), None)
         if match is None:
-            sys.exit(f"Expected a '{stem}' stem in audio-separator's output but didn't "
-                      f"find one among: {[p.name for p in produced]}")
+            raise EngineError(f"Expected a '{stem}' stem in audio-separator's output but didn't "
+                               f"find one among: {[p.name for p in produced]}")
         match.rename(out_dir / f"{stem}.wav")
 
 
@@ -3212,18 +3224,18 @@ def write_audio(audio: np.ndarray, samplerate: int, out_path: Path) -> None:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:
             tmp_wav.unlink(missing_ok=True)
-            sys.exit("ffmpeg not found. Is it installed? (brew install ffmpeg)")
+            raise EngineError("ffmpeg not found. Is it installed? (brew install ffmpeg)")
         result = subprocess.run(
             [ffmpeg, "-y", "-i", str(tmp_wav), "-q:a", "2", str(out_path)],
             capture_output=True, text=True,
         )
         tmp_wav.unlink(missing_ok=True)
         if result.returncode != 0:
-            sys.exit(f"ffmpeg MP3 export failed:\n{result.stderr}\n"
-                      f"Is ffmpeg installed? (brew install ffmpeg)")
+            raise EngineError(f"ffmpeg MP3 export failed:\n{result.stderr}\n"
+                               f"Is ffmpeg installed? (brew install ffmpeg)")
         return
 
-    sys.exit(f"Unsupported output format: {suffix}. Use .wav or .mp3.")
+    raise EngineError(f"Unsupported output format: {suffix}. Use .wav or .mp3.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3700,7 +3712,14 @@ def transcribe_stem_to_tab(stem_path, beats: list, tuning: str = "E standard",
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except EngineError as exc:
+        # Restores the sys.exit(message) UX these engine helpers used to
+        # have directly — a clean one-line message and exit code 1, no
+        # traceback — now that they raise a normal exception instead (so
+        # server.py's svc_* callers see an ordinary exception too).
+        sys.exit(str(exc))
 
 
 if __name__ == "__main__":
