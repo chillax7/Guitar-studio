@@ -1,4 +1,4 @@
-# Orpheus Guitar Studio — User Manual (V9)
+# Orpheus Guitar Studio — User Manual (V11)
 
 Everything in this manual exists and works today — nothing here is
 aspirational, and nothing below covers how the app used to work. An
