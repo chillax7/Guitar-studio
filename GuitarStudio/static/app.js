@@ -3402,7 +3402,10 @@ function renderInspector() {
   document.getElementById("pitch-hint").textContent = pitchHint;
   applyBtn.style.display = offBeyondThreshold ? "inline-block" : "none";
   applyBtn.onclick = () => {
-    setTransportValue("tune-slider", Math.round(a.pitch_offset_cents));
+    // a.pitch_offset_cents is the SONG's own measured deviation from A440
+    // (librosa.estimate_tuning, negative = flat) — correcting it means
+    // shifting playback the opposite way, not dialing in the same drift.
+    setTransportValue("tune-slider", Math.round(-a.pitch_offset_cents));
     transportEls("tune-slider")[0].dispatchEvent(new Event("input"));
   };
   updateKeyHint();
