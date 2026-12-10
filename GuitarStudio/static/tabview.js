@@ -461,12 +461,19 @@ function wireTabViewImport() {
   });
 }
 
+// Up to this many /api/tabs/upload requests in flight at once during a
+// batch/folder import. The server is a ThreadingHTTPServer (one thread per
+// connection, see server.py main()), so — unlike a strictly single-threaded
+// server — concurrent uploads really do overlap on both the network
+// round-trip and the server's own disk write, not just queue behind each
+// other; bounded so a several-hundred-file folder import doesn't open
+// that many connections/threads at once.
+const TABVIEW_UPLOAD_CONCURRENCY = 4;
+
 // Multi-file / whole-folder import. A folder pick (webkitdirectory) hands
 // back everything inside it, most of which won't be tabs — so non-tab files
 // are counted and reported rather than each raising its own error, which
-// would bury the result of a 200-file drop in noise. Sequential on purpose:
-// these go to the same local server, and firing 200 parallel uploads at it
-// buys nothing.
+// would bury the result of a 200-file drop in noise.
 async function uploadTabFiles(files) {
   const hintEl = document.getElementById("tabview-import-hint");
   const tabs = files.filter((f) => TABVIEW_TAB_EXTS.includes("." + (f.name.split(".").pop() || "").toLowerCase()));
@@ -480,22 +487,30 @@ async function uploadTabFiles(files) {
   if (tabs.length === 1 && !skipped) return uploadTabFile(tabs[0]); // keep the single-file path's auto-open
 
   let done = 0;
+  let completed = 0;
   const failed = [];
-  // One overlay for the whole batch, relabelled per file — a folder import
-  // can be hundreds of tabs, and flashing the overlay per file would strobe.
-  let busy = gsBusy(`Importing 1 of ${tabs.length}…`);
+  // One overlay for the whole batch, relabelled in place (setLabel, not a
+  // new gsBusy per file) as files complete — a folder import can be
+  // hundreds of tabs, and flashing the overlay per file would strobe.
+  const busy = gsBusy(`Importing 1 of ${tabs.length}…`);
   try {
-    for (const f of tabs) {
-      hintEl.textContent = `Importing ${done + 1} of ${tabs.length}: ${f.name}…`;
-      busy();
-      busy = gsBusy(`Importing ${done + 1} of ${tabs.length}: ${f.name}`);
-      try {
-        await Api.postRaw(`/api/tabs/upload?filename=${encodeURIComponent(f.name)}`, await f.arrayBuffer());
-        done++;
-      } catch (e) {
-        failed.push(f.name);
+    let nextIndex = 0;
+    const worker = async () => {
+      while (nextIndex < tabs.length) {
+        const f = tabs[nextIndex++];
+        hintEl.textContent = `Importing ${completed + 1} of ${tabs.length}: ${f.name}…`;
+        try {
+          await Api.postRaw(`/api/tabs/upload?filename=${encodeURIComponent(f.name)}`, await f.arrayBuffer());
+          done++;
+        } catch (e) {
+          failed.push(f.name);
+        }
+        completed++;
+        busy.setLabel(`Importing ${completed} of ${tabs.length}…`);
       }
-    }
+    };
+    const workerCount = Math.min(TABVIEW_UPLOAD_CONCURRENCY, tabs.length);
+    await Promise.all(Array.from({ length: workerCount }, worker));
     await refreshTabLibrary();
   } finally {
     busy();
@@ -620,11 +635,6 @@ function tabGenWindow() {
   return { start, end, source: startMode === "playhead" ? "playhead" : "song start" };
 }
 
-function tabGenFormatTime(t) {
-  const m = Math.floor(t / 60), s = Math.floor(t % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
 function tabGenRenderWindow() {
   const el = document.getElementById("tabgen-window");
   if (!el) return;
@@ -634,7 +644,7 @@ function tabGenRenderWindow() {
   // a lie next to it.
   if (lenEl) lenEl.disabled = (document.getElementById("tabgen-start") || {}).value === "loop";
   if (w.error) { el.textContent = w.error; return; }
-  const span = w.end == null ? "to the end" : `${tabGenFormatTime(w.start)} - ${tabGenFormatTime(w.end)}`;
+  const span = w.end == null ? "to the end" : `${fmtTime(w.start)} - ${fmtTime(w.end)}`;
   const secs = w.end == null ? null : Math.round(w.end - w.start);
   el.textContent = `Will transcribe ${span} (${w.source})` +
     (secs ? ` - about ${Math.max(1, Math.round(secs * 0.65))}s of processing.` : ".");
@@ -840,7 +850,7 @@ async function tabGenerate() {
     } catch (e) { /* untitled is fine */ }
 
     const bytes = await tabGenBuildAndExport(at, data, title ? `${title} (transcribed)` : "Transcribed", artist);
-    const stamp = data.start_sec ? ` ${tabGenFormatTime(data.start_sec).replace(":", "m")}s` : "";
+    const stamp = data.start_sec ? ` ${fmtTime(data.start_sec).replace(":", "m")}s` : "";
     const filename = `${(title || State.track).replace(/\.[^.]+$/, "").replace(/[^\w\- ]+/g, "")} transcribed${stamp}.gp`;
     const saved = await Api.postRaw(`/api/tabs/upload?filename=${encodeURIComponent(filename)}`, bytes.buffer || bytes);
     await refreshTabLibrary();
@@ -854,9 +864,9 @@ async function tabGenerate() {
     if (Math.abs(data.tuning_offset_cents) > 20) {
       caveats.push(`the recording sits ${data.tuning_offset_cents} cents off concert pitch, which was corrected for`);
     }
-    const start = tabGenFormatTime(data.start_sec || 0);
+    const start = fmtTime(data.start_sec || 0);
     const fromTo = data.end_sec != null
-      ? `${start}-${tabGenFormatTime(data.end_sec)}`
+      ? `${start}-${fmtTime(data.end_sec)}`
       : `${start} onwards`;
     tabGenStatus(`Wrote "${saved.name}" — ${data.note_count} notes in ${data.tuning}, from ${fromTo}. ` +
       `This is a machine transcription of a separated stem, so treat it as a starting point, not gospel.` +
