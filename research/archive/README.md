@@ -27,6 +27,18 @@ or otherwise no longer active reference material, sorted by why.
   written," which is stale and worth fixing at the source if anyone reuses this
   pattern.** `recorder.js` opens with "per video-recording-spec.md" and
   implements the camera + MediaRecorder pipeline the spec describes in full.
+- `drum-machine-spec.md` — the simple version it describes (metronome-card
+  drum patterns) shipped; user confirmed (2026-12-11) happy to leave it as is,
+  nothing from the spec's "out of scope for v1" list is being picked up.
+- `v9-two-rooms-implementation-plan.md` — the V9 "Two Rooms" redesign it
+  planned shipped; its working branch (`redesign/v9-two-rooms`) was confirmed
+  fully merged into `main` and deleted.
+
+## Declined / no longer being pursued
+
+- `claude-design-redesign-brief.md` — a brief written to solicit an external
+  design pass on the Mixer/Tone Lab/shell. User confirmed (2026-12-11) the
+  current UI is good as-is; this redesign effort isn't being pursued.
 
 ## Completed research/audits (the question was answered, not left open)
 
@@ -73,8 +85,11 @@ open, so these are historical rather than current:
   `lead-rhythm-split-research.md` — one open research thread (is a real
   ML-trained lead/rhythm guitar split worth building); `guidesep-evaluation.md`
   ends by saying the bigger question "stays open pending step 3."
-- `tone3000-unblock-spec.md` — research is done, but the actual next action
-  (a real-world ask to TONE3000) is explicitly still pending.
+- `tone3000-unblock-spec.md` — the local-caching gap (§1) was resolved
+  2026-12-11 against TONE3000's own newly-open-sourced official plugin, no
+  support email needed. The Select/Load-flow and Search-rate-limit product
+  decisions (§3/§4) are still open; user confirmed (2026-12-11) the current
+  integration is working well and isn't asking for either right now.
 - `post-v6-backlog-audit.md` — the current map of what's shipped/open,
   directly cited as a source by `release-v7-spec.md`.
 - `release-v7-spec.md` — the current active release plan.

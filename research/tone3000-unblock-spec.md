@@ -98,3 +98,47 @@ Two actions, doable in parallel, neither blocking the other:
   it superseded, point back here for why) rather than leaving it
   worded as still-open. Either outcome beats a third release cycle
   carrying "blocked on API terms" as an unexamined placeholder.
+
+## 5. Update (2026-12-11): the local-caching gap is now resolved — no support email needed
+
+§1 flagged one real gap: nothing in TONE3000's public docs or the MIT
+integration repo said anything about locally caching a downloaded model
+file. That's no longer a guess. TONE3000 shipped a free, open-source
+official plugin/standalone app on 2026-09-01
+([tone3000.com/blog/tone3000-launches-free-nam-a2-plugin](https://www.tone3000.com/blog/tone3000-launches-free-nam-a2-plugin)),
+source at
+[github.com/tone-3000/tone3000-plugin](https://github.com/tone-3000/tone3000-plugin)
+(MIT-licensed; checked out locally at commit `bef6a52` for this note).
+Their own first-party client's download path answers the question
+directly:
+
+- `TONE3000Processor::fetchModelFromUrl` (`plugin/src/ProcessorModelLoader.cpp:784`)
+  downloads a catalog model's bytes over HTTPS with the user's own Bearer
+  token — exactly the per-user pull-through-your-own-account pattern
+  Orpheus already uses, not a bulk/anonymous fetch.
+- Those bytes are then **persisted locally, past the session**: presets
+  and DAW/project state embed the downloaded model's bytes "so it loads
+  offline" (`plugin/src/ProcessorPresets.cpp:35`, confirmed at the actual
+  write site around line 252), and a separate on-disk stash
+  (`<app-data>/TONE3000/LocalModels/`, `plugin/docs/local-models.md`)
+  keeps a reloadable copy for exactly the kind of "undo a remove, retry
+  after a crash" cases Orpheus's own NAM/IR picker cache would want to
+  handle. Nothing in the client treats this as sensitive: it's the
+  documented, intentional design, not an incidental side effect.
+
+**Conclusion:** TONE3000's own official software caches downloaded model
+bytes to local disk, persistently, for offline reload — the same thing
+Orpheus's NAM/IR library already does for anything pulled in. That's
+strong, concrete evidence (not a hedge) that local caching of a model a
+user has authorized access to, for that user's own offline use, is
+normal and sanctioned, not something that needs a support email to
+confirm. **This closes the one open item in §1.** It does not cover
+redistributing a cached file *to other users* — Orpheus doesn't do that
+today and this finding gives no reason to start.
+
+This doesn't change §3/§4 above: whether to build the Select/Load flow
+or a "suggest a tone" feature is still a product decision, and the
+Search endpoint's rate limit is still a real constraint for that second
+one. What's closed is narrower and already useful on its own: there's no
+remaining reason to treat "can we keep a cached copy of a tone a user
+loaded" as an open legal/ToS question.
